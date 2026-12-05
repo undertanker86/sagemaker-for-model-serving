@@ -1,0 +1,23 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+
+# Secrets (e.g. a Hugging Face token)
+.env
+
+# Downloaded model weights and packaged model.tar.gz (GBs, rebuilt by the scripts)
+artifacts/
+*.tar.gz
+
+# Outputs of the runs (CSV, plots)
+results/
+
+# Personal study notes
+Explain.md
+
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

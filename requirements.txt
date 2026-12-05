@@ -1,0 +1,16 @@
+# Client side (your laptop). The model itself runs inside the SageMaker container.
+# Pin the SageMaker SDK to v2: v3 is a rewrite and drops classes such as HuggingFaceModel.
+sagemaker>=2.232,<3
+boto3
+Pillow
+requests
+
+# Local handler tests (part 01) and model download.
+# Same versions as the Hugging Face inference container (common/config.py).
+# CPU-only torch is enough:  pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cpu
+transformers==4.51.3
+torch==2.6.0
+
+# Load testing and plots (part 04)
+locust
+matplotlib

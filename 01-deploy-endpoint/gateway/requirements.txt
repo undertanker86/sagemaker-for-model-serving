@@ -1,0 +1,6 @@
+# No torch / transformers: the model runs on SageMaker, not here.
+fastapi
+uvicorn
+python-multipart
+boto3
+requests
