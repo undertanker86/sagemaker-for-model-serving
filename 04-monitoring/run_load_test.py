@@ -7,6 +7,7 @@
 Scenarios (users:seconds per stage):
     ramp   1 -> 5 -> 10 -> 20 -> 40 users, 2 min each: find where one instance saturates
     spike  steady 5 users, a long burst, back to 5: the same run before and after auto scaling
+    scalein 10 min burst, then 20 min at 5 users: long enough for the scale-in alarm to fire
 
 While Locust runs, the endpoint's instance count is sampled every 15 s (describe_endpoint).
 Files in 04-monitoring/results/:
@@ -35,6 +36,7 @@ RESULTS = HERE / "results"
 SCENARIOS = {
     "ramp": "1:120,5:120,10:120,20:120,40:120",
     "spike": "5:180,20:1200,5:300",
+    "scalein": "5:180,20:600,5:1200",   # shorter burst, long tail: watch the scale-in
 }
 
 

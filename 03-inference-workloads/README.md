@@ -222,25 +222,3 @@ Must the client get the answer in the same HTTP call?
 Postponed: the account quota for transform jobs is 0 (see `code_to_do.md`). `inference.py` already accepts a list
 of items, so a batch job can reuse the same model artifact without code changes.
 
-
-Lúc 10:00:00.000, có 7 người gửi request gần như cùng lúc (mỗi request = 1 ảnh + 1 câu hỏi):
-
-  người A ─▶ worker 1  ┐
-  người B ─▶ worker 2  │
-  người C ─▶ worker 3  ├─ 5 request chạy song song, mỗi worker là một bản model riêng có 3 GB RAM
-  người D ─▶ worker 4  │
-  người E ─▶ worker 5  ┘
-  người F ─▶ ThrottlingException  ┐ vượt giới hạn 5 → bị từ chối ngay, không xếp hàng
-  người G ─▶ ThrottlingException  ┘
-
-  Endpoint serverless (MemorySizeInMB=3072, MaxConcurrency=5)
-
-  worker 1                 worker 2                 ... tối đa 5 worker
-┌──────────────────┐     ┌──────────────────┐
-│ container HF     │     │ container HF     │
-│ inference.py     │     │ inference.py     │
-│ ViLT trong RAM   │     │ ViLT trong RAM   │   ← mỗi worker nạp model riêng
-│ RAM: 3 GB        │     │ RAM: 3 GB        │   ← MemorySizeInMB áp cho TỪNG worker
-│ CPU: theo 3 GB   │     │ CPU: theo 3 GB   │
-└──────────────────┘     └──────────────────┘
-   xử lý 1 request          xử lý 1 request

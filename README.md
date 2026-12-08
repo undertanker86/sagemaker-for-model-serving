@@ -67,7 +67,7 @@ Response:
 | [01-deploy-endpoint](01-deploy-endpoint/README.md) | `inference.py`, `model.tar.gz`, real-time endpoint (boto3 and SDK), FastAPI gateway in front of it | ~0.45 s model time, ~1 s from Vietnam; the original FastAPI client works unchanged through the gateway |
 | [02-versioning](02-versioning/README.md) | Model Registry, evaluation of v1 vs v2, approval, blue/green canary, manual and automatic rollback | v2 more accurate on yes/no (0.997 vs 0.940) but 4× slower; canary in 9.6 min, auto rollback on a latency alarm, 0 failed requests |
 | [03-inference-workloads](03-inference-workloads/README.md) | real-time, serverless, asynchronous; how to choose | serverless: 0 USD when idle, but 7-25 s cold starts; async: client returns in 0.4 s, scales to 0 instances |
-| [04-monitoring](04-monitoring/README.md) | Locust load tests, CloudWatch metrics and logs, auto scaling before/after | one `ml.m5.xlarge` saturates at ~5.2 req/s; with auto scaling P95 drops from 3.7 s to 1.7 s, but the first extra instance takes ~8 min |
+| [04-monitoring](04-monitoring/README.md) | Locust load tests, CloudWatch metrics and logs, auto scaling before/after | one `ml.m5.xlarge` saturates at ~5.2 req/s; with auto scaling P95 drops from 3.7 s to 1.6 s; scaling on concurrent requests reaches 4 instances in 4 min instead of 18 |
 
 Not done yet:
 

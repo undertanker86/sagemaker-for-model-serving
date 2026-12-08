@@ -43,7 +43,7 @@ def resource_id(endpoint):
 DIMENSION = "sagemaker:variant:DesiredInstanceCount"
 
 
-def register(endpoint, target, metric):
+def register(endpoint, target, metric, scale_in_cooldown=300):
     aas = client("application-autoscaling")
     aas.register_scalable_target(ServiceNamespace="sagemaker", ResourceId=resource_id(endpoint),
                                  ScalableDimension=DIMENSION, MinCapacity=MIN_INSTANCES, MaxCapacity=MAX_INSTANCES)
@@ -54,10 +54,11 @@ def register(endpoint, target, metric):
             "TargetValue": float(target),
             "PredefinedMetricSpecification": {"PredefinedMetricType": METRICS[metric]},
             "ScaleOutCooldown": 60,    # s to wait after adding capacity before adding more
-            "ScaleInCooldown": 300,    # s to wait after removing capacity before removing more
+            "ScaleInCooldown": scale_in_cooldown,  # s to wait after removing capacity before removing more
         },
     )
-    print(f"Registered {endpoint}: {MIN_INSTANCES}..{MAX_INSTANCES} instances, target {target} on {METRICS[metric]}")
+    print(f"Registered {endpoint}: {MIN_INSTANCES}..{MAX_INSTANCES} instances, target {target} on {METRICS[metric]}, "
+          f"scale-in cooldown {scale_in_cooldown} s")
     status(endpoint)
 
 
@@ -73,9 +74,17 @@ def status(endpoint):
     for p in aas.describe_scaling_policies(ServiceNamespace="sagemaker", ResourceId=rid)["ScalingPolicies"]:
         cfg = p["TargetTrackingScalingPolicyConfiguration"]
         print(f"policy {p['PolicyName']}: target {cfg['TargetValue']:g} on "
-              f"{cfg['PredefinedMetricSpecification']['PredefinedMetricType']}")
-        for a in p.get("Alarms", []):
-            print(f"  alarm created for us: {a['AlarmName']}")
+              f"{cfg['PredefinedMetricSpecification']['PredefinedMetricType']}, "
+              f"cooldown out {cfg.get('ScaleOutCooldown')} s / in {cfg.get('ScaleInCooldown')} s")
+        # The alarms Application Auto Scaling created: how long the metric must stay above/below the threshold.
+        names = [a["AlarmName"] for a in p.get("Alarms", [])]
+        for a in client("cloudwatch").describe_alarms(AlarmNames=names)["MetricAlarms"] if names else []:
+            kind = "AlarmHigh (scale out)" if "AlarmHigh" in a["AlarmName"] else "AlarmLow  (scale in) "
+            stat = a.get("Statistic") or a.get("ExtendedStatistic") or "metric math"
+            period = a.get("Period") or a.get("Metrics", [{}])[0].get("MetricStat", {}).get("Period")
+            need = a.get("DatapointsToAlarm", a["EvaluationPeriods"])
+            print(f"  {kind}: {a['ComparisonOperator']} {a['Threshold']:g}, {need} of {a['EvaluationPeriods']} "
+                  f"datapoints x {period} s ({stat}), state {a['StateValue']}")
     print("recent scaling activity:")
     for a in aas.describe_scaling_activities(ServiceNamespace="sagemaker", ResourceId=rid,
                                              MaxResults=10)["ScalingActivities"]:
@@ -106,12 +115,13 @@ def main():
     group.add_argument("--concurrency", type=int, help="concurrent requests per instance (high resolution)")
     group.add_argument("--status", action="store_true")
     group.add_argument("--remove", action="store_true")
+    parser.add_argument("--scale-in-cooldown", type=int, default=300, help="seconds between two scale-in actions")
     args = parser.parse_args()
     if args.target:
-        register(args.endpoint, args.target, "invocations")
+        register(args.endpoint, args.target, "invocations", args.scale_in_cooldown)
     elif args.concurrency:
         remove(args.endpoint, quiet=True)  # one policy at a time
-        register(args.endpoint, args.concurrency, "concurrency")
+        register(args.endpoint, args.concurrency, "concurrency", args.scale_in_cooldown)
     elif args.status:
         status(args.endpoint)
     else:

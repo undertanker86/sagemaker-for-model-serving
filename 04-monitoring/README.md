@@ -33,7 +33,7 @@ SageMaker sends these metrics without any code on our side, per endpoint and var
 | `run_load_test.py` | `--scenario ramp|spike --label X`: runs Locust headless, samples the instance count every 15 s, prints per-stage and per-minute tables |
 | `cloudwatch_metrics.py` | `get_metric_data` for the run's time window, per-minute table and plot |
 | `logs_errors.py` | Logs Insights query on `/aws/sagemaker/Endpoints/<name>`; `--send-bad N` sends invalid requests first |
-| `autoscaling.py` | `--target N` register 1..4 instances with target tracking; `--status`; `--remove` |
+| `autoscaling.py` | `--target N` (invocations per minute) or `--concurrency N` (concurrent requests, 10 s data): 1..4 instances, target tracking; `--status`; `--remove` |
 | `compare_scaling.py` | same scenario before / after auto scaling: P95, throughput, errors, instances, cost; plot |
 
 ## Run
@@ -46,11 +46,16 @@ python 04-monitoring/run_load_test.py --scenario spike --label before          #
 python 04-monitoring/autoscaling.py --target 250
 python 04-monitoring/run_load_test.py --scenario spike --label after           # 28 min, auto scaling
 python 04-monitoring/compare_scaling.py
+python 04-monitoring/autoscaling.py --concurrency 4                 # switch to the concurrency metric
+python 04-monitoring/run_load_test.py --scenario spike --label after_fast      # 28 min
+python 04-monitoring/compare_scaling.py --runs before after after_fast
+python 04-monitoring/autoscaling.py --concurrency 4 --scale-in-cooldown 60
+python 04-monitoring/run_load_test.py --scenario scalein --label scalein         # 33 min
 python 04-monitoring/logs_errors.py --send-bad 3
 python cleanup.py                                                    # also removes the auto scaling
 ```
 
-Cost of the whole part: ~1.6 instance-hours, about 0.4 USD.
+Cost of the whole part: ~3.5 instance-hours, about 0.8 USD.
 
 ---
 
@@ -149,11 +154,102 @@ What this shows:
 - **P95 at 4 instances (1.7 s) is still above the 5-user level (1.2 s)**: 20 users need about 4-5 instances at the
   250 target, and `MaxCapacity=4` caps it. The max is also a cost guard.
 
-Ways to react faster, not scripted here: a lower target (more headroom, more cost); step scaling with bigger steps;
-scheduled scaling before known peaks; the high-resolution metric `ConcurrentRequestsPerModel` (10-second data
-instead of 1 minute) for target tracking.
+### 4. A better metric: concurrent requests, every 10 seconds
 
-### 4. Errors in the logs
+The two problems above come from the metric. `InvocationsPerInstance` counts requests **completed** per minute; a
+saturated instance cannot complete more than ~310, so the queue behind it is invisible. The alternative:
+
+| | `SageMakerVariantInvocationsPerInstance` | `SageMakerVariantConcurrentRequestsPerModelHighResolution` |
+|---|---|---|
+| Counts | requests completed in the last minute | requests inside the endpoint right now, running **or queued** |
+| Resolution | 1 minute | 10 seconds |
+| Target used | 250 / instance / minute | 4 / instance (`autoscaling.py --concurrency 4`) |
+
+Same `spike` scenario, third run (`after_fast`):
+
+```
+CloudWatch (per minute)         invocations  concurrent requests
+19:44  5 users                          227                    4    <- at the target: stays at 1 instance
+19:45  20 users, 1 instance             306                   18    <- 18 / 4 = 4.5 -> asks for 5, capped at 4
+19:49  4 instances in service           620                    5
+```
+
+```
+Timeline (burst at 19:44:54)
+19:45:48  scaling decision 1 -> 4 directly   (+0.9 min, instead of +5.2 min)
+19:49:07  4 instances in service             (+4.2 min, instead of +18.5 min)
+```
+
+`compare_scaling.py --runs before after after_fast` (plot: `results/compare_scaling_before_after_after_fast.png`):
+
+```
+min users | before  p95 inst | after   p95 inst | after_fast  p95 inst
+  3    20 |        3853    1 |        3744    1 |            4024    1
+  7    20 |        3688    1 |        3684    1 |            2700    4
+  8    20 |        3652    1 |        3671    1 |            1611    4
+ 12    20 |        3626    1 |        2625    2 |            1696    4
+ 17    20 |        3912    1 |        1910    3 |            1558    4
+ 22    20 |        3891    1 |        1663    4 |            1706    4
+
+20-user stage, after the first 10 min   req/s   p95
+before                                    5.2   3809
+after       (invocations per minute)     11.6   2386
+after_fast  (concurrency, 10 s)          13.8   1622
+
+Cost of the run   before 0.11 USD   after 0.24 USD   after_fast 0.35 USD
+```
+
+- **The decision came in under a minute** instead of 5, and **jumped straight to 4 instances**: the metric sees the
+  18 requests waiting, not only the 310 per minute that one instance manages to finish.
+- The remaining 3 minutes are the time to start instances and load the model. A metric cannot remove that; for a
+  known peak, raise `MinCapacity` beforehand (scheduled scaling).
+- From minute 8 on, P95 stayed at ~1.6 s, the best level 4 instances reach with 20 users. The burst P95 over the whole
+  20 minutes is still 3.5 s because of the first 4 minutes.
+- **Cost is higher** (1.5 instance-hours vs 1.0): 4 instances for longer, and scale-in is as slow as before. Faster
+  scale-out means paying for capacity sooner; that is the trade-off.
+- **Target 4 is tight**: 5 users already give ~4 concurrent requests. Normal load sits right at the target, so a
+  small increase would add an instance. 5 or 6 would leave more room, at the price of a higher P95 before scaling.
+
+Other ways to react faster, not scripted here: step scaling with bigger steps; scheduled scaling before known peaks;
+`MinCapacity=2`, which also keeps a second instance in another Availability Zone in case one fails.
+
+### 5. Scale-in: how long until instances are removed
+
+Scenario `scalein`: 5 users 3 min, 20 users 10 min, **5 users 20 min**. Concurrency policy, target 4,
+`ScaleInCooldown` 60 s (`autoscaling.py --concurrency 4 --scale-in-cooldown 60`).
+
+`autoscaling.py --status` now prints the alarms that Application Auto Scaling created:
+
+```
+AlarmHigh (scale out): GreaterThanThreshold 4,   3 of 3 datapoints x 10 s (Maximum)    -> 30 s above target
+AlarmLow  (scale in) : LessThanThreshold 3.6,  90 of 90 datapoints x 10 s (Maximum)   -> 15 min below 90% of target
+```
+
+Timeline:
+
+```
+22:08:36  desired 1 -> 2   still at 5 users: one 10 s peak of 5 concurrent requests (Maximum) > 4, three times
+22:10:38  burst starts (20 users)
+22:11:46  desired 2 -> 4   (metric 18 while only 1 instance serves)       4 in service 22:15:08
+22:20:38  burst ends; metric (Maximum per minute) 2.2-3.0, below 3.6 from 22:21
+22:36:15  AlarmLow fired after 15.6 min: desired 4 -> 3                   3 in service 22:37:36
+22:40:42  test ends, still 3 instances (metric with 3 instances: 2.7-3.3, so desired stays 3)
+```
+
+- **Scale-in waits 15 minutes even with the high-resolution metric**: 90 datapoints of 10 s. Only scale-out gets
+  faster (3 datapoints of 10 s). The asymmetry is built into target tracking and cannot be edited: changes to these
+  alarms are overwritten.
+- **It removed 1 instance, not 3**: the alarms use the `Maximum` statistic, so the policy reacts to peaks. With
+  peaks of ~2.7 per instance, `desired = ceil(4 × 2.7 / 4) = 3`. With 3 instances the metric rose to 2.7-3.3; a
+  further scale-in needs it to stay under 3.6 for another 15 minutes.
+- **`ScaleInCooldown` 60 s changed nothing here**: it only spaces two scale-in actions, and the second one needs
+  another full alarm period. Detection time (15 min) is what limits scale-in.
+- **Target 4 is too tight**: the policy scaled out during the 5-user baseline, before the burst, because the
+  `Maximum` of 10 s windows sometimes reached 5. A target of 5-6 would leave room for normal peaks.
+- To remove capacity faster: `DisableScaleIn=True` on the target tracking policy plus a step scaling policy with its
+  own, shorter scale-in alarm; or scheduled scaling when the end of a peak is known.
+
+### 6. Errors in the logs
 
 `logs_errors.py --send-bad 3` sends requests without `question`. The client gets `ModelError` (400) with the
 message from `inference.py`; the full traceback is in CloudWatch Logs:
